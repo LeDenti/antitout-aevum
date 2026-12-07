@@ -70,9 +70,15 @@ say("4. third use of the seal", p3.answer);
 const paid = await publicClient.readContract({ address: TUSD8, abi: erc20Abi, functionName: "balanceOf", args: [A.supplier] });
 say("   supplier received in total", `${(Number(paid) / 1e6).toFixed(2)} (0.03 legitimate + 0.03 replayed before the freeze)`);
 
+// 5. the limit that remains: read from the replay's block only, the first use of the seal is out of sight
+const s3 = await scan(vault, { fromBlock: p2.block, act: false, ...quiet });
+const seenBlind = s3.findings.filter((f) => f.problem.startsWith("replayed seal")).length;
+say("5. sentinel reading from the replay's block only", `${seenBlind} replay found, ${s3.blind ? "and it says HISTORY INCOMPLETE" : "and it does NOT warn"}`);
+
 // this was a local rehearsal: do not leave its seals in evidence/
 for (const f of readdirSync(SEALS)) if (!sealsBefore.has(f)) rmSync(join(SEALS, f));
 
-const ok = p1.answer === "OK" && s1.findings.length === 0 && p2.answer === "OK" && alone.ok && s2.frozen.length === 1 && p3.answer === "REVOKED";
-console.log(ok ? "\nreplay-check: PASS (replay accepted on-chain, caught and frozen by the sentinel)" : "\nreplay-check: FAIL");
+const ok = p1.answer === "OK" && s1.findings.length === 0 && p2.answer === "OK" && alone.ok && s2.frozen.length === 1 && p3.answer === "REVOKED"
+  && !s1.blind && !s2.blind && s3.blind && seenBlind === 0 && s3.frozen.length === 0;
+console.log(ok ? "\nreplay-check: PASS (replay accepted on-chain, caught and frozen by the sentinel; a partial read is flagged as blind)" : "\nreplay-check: FAIL");
 process.exit(ok ? 0 : 1);

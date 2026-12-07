@@ -2,6 +2,8 @@
 // recomputes the journal head, and freezes the agent (guardian role: revoke only,
 // never move funds) as soon as an accepted act carries a seal that does not verify,
 // or a seal that an earlier act already carried (replay).
+// Replay detection needs the whole journal. If the acts read do not start at #0, have a gap,
+// or do not lead to the vault's journalHead, the sentinel says it is blind and does not pretend.
 // This is the off-chain half of a hybrid check (ECDSA on-chain + ML-DSA-65 seal),
 // until QDay Phase 2 ships its ML-DSA-65 precompile and `payVerified` takes over.
 //   node sentinel.mjs <vault> [--once] [--from <block>]
@@ -20,6 +22,10 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
   let head = "0x" + "00".repeat(32);
   const findings = [];
   const seen = new Map(); // seal -> index of the first act that carried it (needs the whole history: fromBlock 0)
+  // the history is whole only if the acts read are #0, #1, #2… with no gap
+  const missing = [];
+  logs.forEach((l, i) => { if (l.args.index !== logs[0].args.index + BigInt(i)) missing.push(l.args.index); });
+  const partial = logs.length > 0 && (logs[0].args.index !== 0n || missing.length > 0);
   for (const l of logs) {
     const a = l.args;
     // 1. journal integrity: recompute the head exactly as the contract does
@@ -30,7 +36,8 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
         [head, a.index, a.kind, a.agent, a.to, a.amount, a.code, a.seal, a.ref, blockTimes.get(l.blockNumber)],
       ),
     );
-    if (head !== a.head) findings.push({ index: a.index, problem: "journal head mismatch", tx: l.transactionHash });
+    // (with a partial history the head cannot be recomputed: one warning below, not one finding per act)
+    if (head !== a.head && !partial) findings.push({ index: a.index, problem: "journal head mismatch", tx: l.transactionHash });
     // 2. seals: every act the agent initiated (pay / lock) that the vault accepted
     const kind = KINDS[a.kind];
     const accepted = CODES[a.code] === "OK" || CODES[a.code] === "HELD_FOR_REVIEW";
@@ -50,6 +57,13 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
   const onchain = await publicClient.readContract({ address: vault, abi, functionName: "journalHead" });
   const headOk = onchain === head;
   log(`sentinel: ${logs.length} acts, journal head ${headOk ? "matches" : "DOES NOT MATCH"} chain (${onchain.slice(0, 18)}…)`);
+  // blind = the journal read is not the vault's whole journal: a seal first used in an act that was
+  // not read cannot be recognised, so "no replay found" proves nothing. Nobody is frozen on this alone.
+  const blind = partial || !headOk;
+  if (blind) {
+    const why = !logs.length ? "no act read" : logs[0].args.index !== 0n ? `first act read is #${logs[0].args.index}, not #0` : missing.length ? `gap before act #${missing[0]}` : "recomputed head differs from the vault's";
+    log(`sentinel: HISTORY INCOMPLETE (${why}): replay detection is BLIND for earlier seals. Read from block 0.`);
+  }
 
   const frozen = [];
   for (const f of findings) {
@@ -62,7 +76,7 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
     log(`sentinel: agent ${f.agent} FROZEN by guardian (block ${r.blockNumber})  ${explorerTx(hash)}`);
     frozen.push({ agent: f.agent, hash, block: r.blockNumber, act: f });
   }
-  return { acts: logs.length, headOk, findings, frozen };
+  return { acts: logs.length, headOk, blind, findings, frozen };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

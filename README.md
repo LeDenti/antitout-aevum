@@ -210,7 +210,10 @@ The bench of 22 Nov cost USD 0.83 of API credit; `node bench.mjs --mock` tests t
 * Account abstraction: the organizers' starter kit (read 26 Nov 2026) says ERC-4337 is not required, that there is
   no officially supported bundler or paymaster on Aevum, and that budgets, limits, expiry and revoke should be
   written into your own contract. That is what the vault does: its scoped session is the contract's own, not a
-  4337 module (see roadmap).
+  4337 module (see roadmap). Since then, qday.io/build (read 7 Dec 2026) announces smart accounts (ERC-4337) with
+  bundlers and paymasters, agent wallets and session keys as live on Aevum Testnet, and says that contract
+  addresses and endpoints "will be published in the QDay docs". No address was published on that date, so the
+  vault was not rebuilt on top of them.
 * The public RPC serves `eth_getLogs` over **1,000 blocks at most** (measured 21 Nov 2026, about one block
   per second). The sentinel and the console therefore read the vault's history from the explorer's log index
   and only the recent tail from the RPC (`agent/acts.mjs`); they never trust the explorer, since they recompute
@@ -221,8 +224,9 @@ The bench of 22 Nov cost USD 0.83 of API credit; `node bench.mjs --mock` tests t
 ## Known limits (stated, tested, not hidden)
 
 The deployed contract is the one measured on 21 Nov and it is unchanged. A review on 6 Dec 2026 listed the
-limits below. The first and the third are tests that pass today (`test/KnownLimits.t.sol`), so nobody has
-to take this page's word for them.
+limits below. Three tests in `test/KnownLimits.t.sol` state the first and the third and pass today (a replayed
+seal pays twice, a seal refused once is accepted later, `payVerified` does not read the record), so nobody
+has to take this page's word for them.
 
 * **Seal replay.** The contract does not remember seals: an old, valid seal pays again (same payee, same
   amount), and a seal that was refused once is accepted later. A thief holding only the ECDSA key cannot forge
@@ -231,7 +235,19 @@ to take this page's word for them.
   (`agent/replay-check.mjs`): the replay is accepted on-chain, the sentinel flags it, the agent is frozen one
   block later, the next use answers `REVOKED`. What remains: the first replay is paid before the freeze, to a
   known payee and inside the caps. Refusing it outright needs a `usedSeal` mapping in the contract, hence a
-  new deployment (roadmap). The detection needs the whole journal, so the sentinel must read from block 0.
+  new deployment (roadmap).
+* **Incomplete history blinds the replay check.** The detection needs the whole journal. A sentinel that reads
+  only a part of it (a late `--from` block, an RPC or an explorer that drops old logs) cannot recognise a seal
+  whose first use it did not read. Measured on 7 Dec: read from the replay's own block, it finds 0 replay.
+  Since 7 Dec it no longer stays silent: when the acts read do not start at #0, have a gap, or do not lead to
+  the vault's `journalHead`, it prints `HISTORY INCOMPLETE … replay detection is BLIND` and returns
+  `blind: true` (step 5 of `agent/replay-check.mjs`). It freezes nobody on that ground alone. The watch mode
+  reads from block 0 by default.
+* **Freeze delay on Aevum.** "One block later" is the local chain, where the sentinel is called right after
+  the replay. On Aevum, one sentinel pass over a vault took 3.7 to 6.3 s (12 and 15 acts, read-only, 7 Dec),
+  and the watch mode waits 5 s between passes: count about 10 s between an act and its check, plus the
+  guardian's transaction. At about one block per second, that is some ten blocks, in line with the 13 blocks
+  of the stolen-key run below.
 * **Window of a stolen key.** Detection is off-chain, so a thief's payment lands before the freeze (13 blocks
   in the measured run). The loss is bounded by the caps and the membrane; it is not zero.
 * **`payVerified` does not bind the record.** It proves that the registered ML-DSA-65 key signed `record`,
@@ -247,7 +263,7 @@ to take this page's word for them.
 * Seals pre-registered by the guardian and consumed by `pay`, to close the stolen-key window without the precompile.
 
 * Plug `payVerified` into QDay's ML-DSA-65 precompile when Phase 2 ships, then make it mandatory.
-* Package the vault as an ERC-4337 validation module once QDay publishes its EntryPoint and session-key module.
+* Package the vault as an ERC-4337 validation module once QDay publishes the addresses of its EntryPoint and session-key module.
 * Incubation for new payees (first payment delayed), several guardians on separate machines.
 * x402: let the vault pay HTTP 402 resources directly, same caps and seals.
 

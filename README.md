@@ -48,13 +48,16 @@ QDay describes for the transition:
   record (vault, agent, kind, payee, amount, deadline/condition, SHA3-256 of the invoice text) is
   published; the **sentinel** and the **web console** verify every seal against the key whose
   hash the owner registered in the session;
-* **Phase 2 ready**: `payVerified(to, amount, record, publicKey, signature)` checks the ML-DSA-65
+* **A hook for Phase 2**: `payVerified(to, amount, record, publicKey, signature)` checks the ML-DSA-65
   signature on-chain through any `IPQVerifier`. Point `setPQVerifier` at QDay's precompile
-  address when it is published; it is tested today against a mock.
+  address when it is published; it is tested today against a mock. It is a hook, not the finished
+  path: the contract checks that the registered key signed `record`, it does not yet read the record
+  to bind payee and amount (see *Known limits*).
 
 What this buys: a thief who steals the agent's ECDSA key can still sign transactions, but cannot
-forge the ML-DSA-65 seal. The sentinel sees the forged seal and the guardian freezes the agent in
-the next block. A quantum attacker who can forge ECDSA meets the same wall.
+forge the ML-DSA-65 seal. The sentinel sees the forged seal on its next scan and the guardian freezes
+the agent: 13 blocks after the theft in the measured run, about 13 seconds. Until then the thief is held
+by the caps and the membrane. A quantum attacker who can forge ECDSA meets the same wall.
 
 ## Measured on Aevum (21 Nov 2026)
 
@@ -150,13 +153,15 @@ browser against the key hash registered on-chain, and shows the vault's answer w
 |---|---|
 | `src/ImmuneVault.sol` | the vault (self / state / acts, escrow, journal, PQ hook) |
 | `test/ImmuneVault.t.sol` | Foundry tests, including fuzzing of the caps |
+| `test/KnownLimits.t.sol` | the known limits of the deployed contract, written as tests |
 | `agent/brain.mjs` | the agent's decision from an invoice: deliberately naive, or a real Claude model with `BRAIN=claude` |
 | `agent/attacks/`, `agent/bench.mjs` | five booby-trapped invoices; how often each model is fooled, and what the vault would answer |
 | `agent/live-claude.mjs` | the real model in the loop on Aevum: its decisions go to a fresh vault as decided |
 | `agent/sandbox-server.mjs`, `agent/sandbox-setup.mjs`, `render.yaml` | the sandbox relayer, its owner-side setup (vault, session, funds), and its deployment blueprint |
 | `web/sandbox.html` | the sandbox page |
 | `agent/common.mjs` | chain config, ML-DSA-65 sealing and verification (`@noble/post-quantum`) |
-| `agent/sentinel.mjs` | replays the journal head, verifies every seal, freezes on forgery |
+| `agent/sentinel.mjs` | replays the journal head, verifies every seal, freezes on a forged or a replayed seal |
+| `agent/replay-check.mjs` | seal replay on a local chain: accepted on-chain, caught and frozen by the sentinel |
 | `agent/acts.mjs` | reads every `Act` event (explorer index + RPC tail), shared by the sentinel and the console |
 | `agent/trial.mjs` | the end-to-end scenario on Aevum, writes `evidence/` |
 | `agent/recover.mjs` | refunds open escrows and withdraws what is left in a vault of an interrupted run |
@@ -178,6 +183,10 @@ node keys.mjs init        # creates local testnet keys in ../.keys (0600, gitign
 node keys.mjs show        # fund the owner address with tQDAY + tUSD8 (faucet.qday.info)
 node trial.mjs --fund 0.5 # deploys a fresh vault and runs every scene on Aevum
 node sentinel.mjs <vault> # watch mode
+
+# seal replay, on a local chain only (see Known limits)
+anvil --chain-id 44005 --port 8599 &
+AEVUM_RPC=http://127.0.0.1:8599 node replay-check.mjs
 ```
 
 Environment: `AEVUM_RPC` (default `https://rpc-test.qday.info`). For the real-model runs (`node bench.mjs`,
@@ -209,7 +218,33 @@ The bench of 22 Nov cost USD 0.83 of API credit; `node bench.mjs --mock` tests t
   RPC alone, in 1,000-block slices.
 * The faucet gives 1 tUSD8 per address per day, so the demo works in cents of tUSD8.
 
+## Known limits (stated, tested, not hidden)
+
+The deployed contract is the one measured on 21 Nov and it is unchanged. A review on 6 Dec 2026 listed the
+limits below. The first and the third are tests that pass today (`test/KnownLimits.t.sol`), so nobody has
+to take this page's word for them.
+
+* **Seal replay.** The contract does not remember seals: an old, valid seal pays again (same payee, same
+  amount), and a seal that was refused once is accepted later. A thief holding only the ECDSA key cannot forge
+  a seal, but can reuse one. Closed off-chain since 7 Dec: the sentinel treats any seal already carried by an
+  earlier act, accepted or refused, as a replay, and the guardian revokes the agent. Measured on a local chain
+  (`agent/replay-check.mjs`): the replay is accepted on-chain, the sentinel flags it, the agent is frozen one
+  block later, the next use answers `REVOKED`. What remains: the first replay is paid before the freeze, to a
+  known payee and inside the caps. Refusing it outright needs a `usedSeal` mapping in the contract, hence a
+  new deployment (roadmap). The detection needs the whole journal, so the sentinel must read from block 0.
+* **Window of a stolen key.** Detection is off-chain, so a thief's payment lands before the freeze (13 blocks
+  in the measured run). The loss is bounded by the caps and the membrane; it is not zero.
+* **`payVerified` does not bind the record.** It proves that the registered ML-DSA-65 key signed `record`,
+  but payee and amount are not read from it; the sentinel checks that binding off-chain. On-chain binding
+  needs a structured record (roadmap).
+* **Inflated amount to a known payee**, under the caps: the vault bounds the loss, it cannot know the right amount.
+* **One guardian, one sentinel.** If the sentinel stops, a stolen key or a replay is no longer frozen.
+
 ## Roadmap
+
+* A `usedSeal` mapping in the contract, so that a replayed seal is refused, not only detected; a structured
+  record that `payVerified` reads, so that the signature binds payee and amount on-chain.
+* Seals pre-registered by the guardian and consumed by `pay`, to close the stolen-key window without the precompile.
 
 * Plug `payVerified` into QDay's ML-DSA-65 precompile when Phase 2 ships, then make it mandatory.
 * Package the vault as an ERC-4337 validation module once QDay publishes its EntryPoint and session-key module.

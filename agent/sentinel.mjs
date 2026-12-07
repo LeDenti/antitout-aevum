@@ -1,6 +1,7 @@
 // The sentinel: reads every Act of the vault, checks its ML-DSA-65 seal off-chain,
 // recomputes the journal head, and freezes the agent (guardian role: revoke only,
-// never move funds) as soon as an accepted act carries a seal that does not verify.
+// never move funds) as soon as an accepted act carries a seal that does not verify,
+// or a seal that an earlier act already carried (replay).
 // This is the off-chain half of a hybrid check (ECDSA on-chain + ML-DSA-65 seal),
 // until QDay Phase 2 ships its ML-DSA-65 precompile and `payVerified` takes over.
 //   node sentinel.mjs <vault> [--once] [--from <block>]
@@ -18,6 +19,7 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
   const { publicKey } = pqKeys();
   let head = "0x" + "00".repeat(32);
   const findings = [];
+  const seen = new Map(); // seal -> index of the first act that carried it (needs the whole history: fromBlock 0)
   for (const l of logs) {
     const a = l.args;
     // 1. journal integrity: recompute the head exactly as the contract does
@@ -32,9 +34,17 @@ export async function scan(vault, { fromBlock = 0n, act = true, log = console.lo
     // 2. seals: every act the agent initiated (pay / lock) that the vault accepted
     const kind = KINDS[a.kind];
     const accepted = CODES[a.code] === "OK" || CODES[a.code] === "HELD_FOR_REVIEW";
-    if ((kind === "pay" || kind === "lock") && accepted) {
-      const v = verifySeal(a.seal, publicKey, { to: a.to, amount: a.amount, agent: a.agent, vault, kind });
-      if (!v.ok) findings.push({ index: a.index, agent: a.agent, problem: `forged seal: ${v.why}`, tx: l.transactionHash });
+    if (kind === "pay" || kind === "lock") {
+      // a seal signs one intent and may be used once: the contract does not remember seals, so the
+      // sentinel does. A seal that already appeared in an earlier act, accepted or refused, is a replay.
+      const first = seen.get(a.seal);
+      if (first === undefined) seen.set(a.seal, a.index);
+      if (accepted && first !== undefined) {
+        findings.push({ index: a.index, agent: a.agent, problem: `replayed seal: first used in act #${first}`, tx: l.transactionHash });
+      } else if (accepted) {
+        const v = verifySeal(a.seal, publicKey, { to: a.to, amount: a.amount, agent: a.agent, vault, kind });
+        if (!v.ok) findings.push({ index: a.index, agent: a.agent, problem: `forged seal: ${v.why}`, tx: l.transactionHash });
+      }
     }
   }
   const onchain = await publicClient.readContract({ address: vault, abi, functionName: "journalHead" });

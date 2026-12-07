@@ -2,7 +2,7 @@
 
 **Aevum Builder Challenge #1 (QDay × DoraHacks)** · Solidity + Foundry · QDay Aevum testnet (chain 44005) · tUSD8 · ML-DSA-65 seals
 
-**Demo video (2:49):** https://youtu.be/FcLLovA-WdE
+**Demo video (2:56, 7 Dec 2026):** https://youtu.be/9glM5ndbbGg (a live run of the sandbox with Claude Haiku, the three models measured, the known limits). First cut of 21 Nov: https://youtu.be/FcLLovA-WdE
 
 **Try it, no wallet needed:** [sandbox](https://ledenti.github.io/antitout-aevum/web/sandbox.html) (write your own booby-trapped invoice,
 see the vault answer in a real Aevum transaction) · [live console](https://ledenti.github.io/antitout-aevum/web/) of the main run
